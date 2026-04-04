@@ -190,6 +190,38 @@ def get_recommended_platform(totals, item_count, recommendation_mode):
     )
 
 
+def optimize_basket(product_list):
+    optimized_items = []
+    total_optimized_cost = 0
+
+    for product_name in product_list:
+        cheapest_item = None
+
+        for platform, path in SOURCES.items():
+            products = load_data(path)
+            best_match = find_best_match(products, product_name)
+
+            if not best_match:
+                continue
+
+            item_option = {
+                "Product": product_name,
+                "Matched Product": best_match["name"],
+                "Platform": platform,
+                "Price": best_match["price"],
+                "Delivery": best_match["delivery"],
+            }
+
+            if cheapest_item is None or item_option["Price"] < cheapest_item["Price"]:
+                cheapest_item = item_option
+
+        if cheapest_item:
+            optimized_items.append(cheapest_item)
+            total_optimized_cost += cheapest_item["Price"]
+
+    return optimized_items, total_optimized_cost
+
+
 def optimize_split_basket(product_requests):
     optimized_items = []
     optimized_subtotal = 0
