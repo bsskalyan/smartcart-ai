@@ -20,10 +20,88 @@ PLATFORM_CHARGES = {
     "Zepto": {"delivery_fee": 14, "discount": 8},
 }
 
+WEIGHT_KEYWORDS = {"sugar", "rice", "dal", "atta", "salt", "flour", "paneer", "curd", "butter", "cheese", "tea", "coffee"}
+LITRE_KEYWORDS = {"milk", "oil", "juice"}
+
 
 def load_data(file):
     with open(file, "r") as f:
         return json.load(f)
+
+
+def infer_quantity_unit(product_name):
+    normalized_name = product_name.lower()
+
+    if any(keyword in normalized_name for keyword in WEIGHT_KEYWORDS):
+        return "kg"
+
+    if any(keyword in normalized_name for keyword in LITRE_KEYWORDS):
+        return "litre"
+
+    return "pcs"
+
+
+def format_quantity_label(product_name, quantity):
+    return f"{quantity} {infer_quantity_unit(product_name)}"
+
+
+def get_quantity_options(product_name):
+    unit = infer_quantity_unit(product_name)
+
+    if unit == "kg":
+        return ["100 g", "250 g", "500 g", "1 kg", "2 kg", "5 kg"]
+
+    if unit == "litre":
+        return ["250 ml", "500 ml", "1 litre", "2 litre", "5 litre"]
+
+    return [f"{count} pcs" for count in range(1, 21)]
+
+
+def parse_quantity_choice(quantity_choice):
+    amount_text, unit = quantity_choice.split(" ", 1)
+    amount = float(amount_text)
+    normalized_unit = unit.strip().lower()
+
+    if normalized_unit == "g":
+        return amount / 1000, "kg"
+
+    if normalized_unit == "ml":
+        return amount / 1000, "litre"
+
+    return amount, normalized_unit
+
+
+def extract_pack_size(product_name, default_unit):
+    normalized_name = product_name.lower()
+
+    unit_match = re.search(r"(\d+(?:\.\d+)?)\s*(kg|g|litre|l|ml)\b", normalized_name)
+    if unit_match:
+        amount = float(unit_match.group(1))
+        unit = unit_match.group(2)
+
+        if unit == "g":
+            return amount / 1000, "kg"
+        if unit == "ml":
+            return amount / 1000, "litre"
+        if unit == "l":
+            return amount, "litre"
+
+        return amount, unit
+
+    pack_match = re.search(r"(\d+)\s*pack\b", normalized_name)
+    if pack_match:
+        return float(pack_match.group(1)), "pcs"
+
+    return 1.0, default_unit
+
+
+def calculate_item_total(price, requested_amount, requested_unit, matched_product_name):
+    pack_amount, pack_unit = extract_pack_size(matched_product_name, requested_unit)
+
+    if requested_unit == pack_unit and pack_amount > 0:
+        return round(price * (requested_amount / pack_amount), 2)
+
+    return round(price * requested_amount, 2)
 
 
 def delivery_to_minutes(delivery_text):
@@ -96,10 +174,19 @@ def compare_product_list(product_requests):
         for request in product_requests:
             requested_product = request["name"]
             quantity = request["quantity"]
+            quantity_unit = request["quantity_unit"]
+            quantity_label = request["quantity_label"]
+            item_count = request.get("item_count", 1)
             best_match = find_best_match(products, requested_product)
 
             if best_match:
-                item_total = best_match["price"] * quantity
+                pack_total = calculate_item_total(
+                    best_match["price"],
+                    quantity,
+                    quantity_unit,
+                    best_match["name"],
+                )
+                item_total = round(pack_total * item_count, 2)
                 matched_items.append(
                     {
                         "Platform": platform,
@@ -107,6 +194,8 @@ def compare_product_list(product_requests):
                         "Matched Product": best_match["name"],
                         "Unit Price": best_match["price"],
                         "Quantity": quantity,
+                        "Quantity Label": quantity_label,
+                        "Item Count": item_count,
                         "Item Total": item_total,
                         "Delivery": best_match["delivery"],
                     }
@@ -194,7 +283,20 @@ def optimize_basket(product_list):
     optimized_items = []
     total_optimized_cost = 0
 
-    for product_name in product_list:
+    for product_request in product_list:
+        if isinstance(product_request, dict):
+            product_name = product_request["name"]
+            quantity = product_request["quantity"]
+            quantity_unit = product_request["quantity_unit"]
+            quantity_label = product_request["quantity_label"]
+            item_count = product_request.get("item_count", 1)
+        else:
+            product_name = product_request
+            quantity = 1
+            quantity_unit = "pcs"
+            quantity_label = "1 pcs"
+            item_count = 1
+
         cheapest_item = None
 
         for platform, path in SOURCES.items():
@@ -209,15 +311,26 @@ def optimize_basket(product_list):
                 "Matched Product": best_match["name"],
                 "Platform": platform,
                 "Price": best_match["price"],
+                "Quantity Label": quantity_label,
+                "Item Count": item_count,
+                "Item Total": round(
+                    calculate_item_total(
+                        best_match["price"],
+                        quantity,
+                        quantity_unit,
+                        best_match["name"],
+                    ) * item_count,
+                    2,
+                ),
                 "Delivery": best_match["delivery"],
             }
 
-            if cheapest_item is None or item_option["Price"] < cheapest_item["Price"]:
+            if cheapest_item is None or item_option["Item Total"] < cheapest_item["Item Total"]:
                 cheapest_item = item_option
 
         if cheapest_item:
             optimized_items.append(cheapest_item)
-            total_optimized_cost += cheapest_item["Price"]
+            total_optimized_cost += cheapest_item["Item Total"]
 
     return optimized_items, total_optimized_cost
 
@@ -230,6 +343,9 @@ def optimize_split_basket(product_requests):
     for request in product_requests:
         requested_product = request["name"]
         quantity = request["quantity"]
+        quantity_unit = request["quantity_unit"]
+        quantity_label = request["quantity_label"]
+        item_count = request.get("item_count", 1)
         cheapest_option = None
 
         for platform, path in SOURCES.items():
@@ -245,7 +361,17 @@ def optimize_split_basket(product_requests):
                 "Matched Product": best_match["name"],
                 "Unit Price": best_match["price"],
                 "Quantity": quantity,
-                "Item Total": best_match["price"] * quantity,
+                "Quantity Label": quantity_label,
+                "Item Count": item_count,
+                "Item Total": round(
+                    calculate_item_total(
+                        best_match["price"],
+                        quantity,
+                        quantity_unit,
+                        best_match["name"],
+                    ) * item_count,
+                    2,
+                ),
                 "Delivery": best_match["delivery"],
             }
 

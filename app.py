@@ -3,9 +3,12 @@ import streamlit as st
 
 from utils.comparator import (
     compare_product_list,
+    format_quantity_label,
+    get_quantity_options,
     get_recommended_platform,
     optimize_basket,
     optimize_split_basket,
+    parse_quantity_choice,
 )
 
 
@@ -14,16 +17,28 @@ def build_product_requests(item_count):
 
     for index in range(item_count):
         name = st.session_state.get(f"product_name_{index}", "").strip()
-        quantity = st.session_state.get(f"product_quantity_{index}", 1)
+        quantity_choice = st.session_state.get(f"product_pack_size_{index}", "1 pcs")
+        item_count = st.session_state.get(f"product_count_{index}", 1)
 
         if name:
-            product_requests.append({"name": name, "quantity": quantity})
+            quantity_value, quantity_unit = parse_quantity_choice(quantity_choice)
+            product_requests.append(
+                {
+                    "name": name,
+                    "quantity": quantity_value,
+                    "quantity_unit": quantity_unit,
+                    "quantity_label": quantity_choice,
+                    "item_count": item_count,
+                }
+            )
 
     return product_requests
 
 
 def format_currency(value):
-    return f"Rs {value}"
+    if float(value).is_integer():
+        return f"Rs {int(value)}"
+    return f"Rs {value:.2f}"
 
 
 if "item_count" not in st.session_state:
@@ -50,7 +65,9 @@ with st.container(border=True):
 
     st.markdown("#### Products")
     for index in range(st.session_state.item_count):
-        row_col1, row_col2 = st.columns([3, 1])
+        row_col1, row_col2, row_col3 = st.columns([3, 1.4, 1])
+        current_name = st.session_state.get(f"product_name_{index}", "")
+        quantity_options = get_quantity_options(current_name)
 
         with row_col1:
             st.text_input(
@@ -61,9 +78,16 @@ with st.container(border=True):
 
         with row_col2:
             st.selectbox(
-                f"Qty {index + 1}",
-                options=list(range(1, 101)),
-                key=f"product_quantity_{index}",
+                f"Pack Size {index + 1}",
+                options=quantity_options,
+                key=f"product_pack_size_{index}",
+            )
+
+        with row_col3:
+            st.selectbox(
+                f"Count {index + 1}",
+                options=list(range(1, 21)),
+                key=f"product_count_{index}",
             )
 
     add_col, search_col = st.columns([1, 2])
@@ -83,11 +107,7 @@ if search_clicked:
         matched_items, totals = compare_product_list(product_requests)
         optimized_split_items, optimized_split_summary = optimize_split_basket(product_requests)
 
-        expanded_product_list = []
-        for request in product_requests:
-            expanded_product_list.extend([request["name"]] * request["quantity"])
-
-        optimized_items, total_optimized_cost = optimize_basket(expanded_product_list)
+        optimized_items, total_optimized_cost = optimize_basket(product_requests)
 
         if matched_items:
             recommended_row = get_recommended_platform(
@@ -178,8 +198,8 @@ if search_clicked:
                 st.warning("⚠️ No single platform has all requested products, so savings cannot be calculated.")
 
             st.subheader("🧠 Optimized Basket Plan")
-            optimized_df = pd.DataFrame(optimized_items)[["Product", "Platform", "Price"]]
-            optimized_df["Price"] = optimized_df["Price"].apply(format_currency)
+            optimized_df = pd.DataFrame(optimized_items)[["Product", "Platform", "Quantity Label", "Item Count", "Item Total"]]
+            optimized_df["Item Total"] = optimized_df["Item Total"].apply(format_currency)
             st.dataframe(optimized_df, use_container_width=True, hide_index=True)
 
             st.subheader("🛍️ Item Price Details")
@@ -189,7 +209,8 @@ if search_clicked:
                     "Requested Product",
                     "Matched Product",
                     "Unit Price",
-                    "Quantity",
+                    "Quantity Label",
+                    "Item Count",
                     "Item Total",
                     "Delivery",
                 ]
@@ -207,7 +228,8 @@ if search_clicked:
                         "Matched Product",
                         "Platform",
                         "Unit Price",
-                        "Quantity",
+                        "Quantity Label",
+                        "Item Count",
                         "Item Total",
                         "Delivery",
                     ]
