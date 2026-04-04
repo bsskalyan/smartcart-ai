@@ -1,4 +1,5 @@
 import json
+import re
 
 from utils.matcher import match_product
 
@@ -14,6 +15,24 @@ SOURCES = {
 def load_data(file):
     with open(file, "r") as f:
         return json.load(f)
+
+
+def delivery_to_minutes(delivery_text):
+    text = delivery_text.lower().strip()
+
+    minute_match = re.search(r"(\d+)\s*min", text)
+    if minute_match:
+        return int(minute_match.group(1))
+
+    hour_match = re.search(r"(\d+)\s*hour", text)
+    if hour_match:
+        return int(hour_match.group(1)) * 60
+
+    day_match = re.search(r"(\d+)\s*day", text)
+    if day_match:
+        return int(day_match.group(1)) * 24 * 60
+
+    return 99999
 
 
 def find_best_match(products, requested_product):
@@ -81,6 +100,7 @@ def compare_product_list(product_requests):
                 "Total Price": total_price,
                 "Items Found": items_found,
                 "Delivery": delivery,
+                "Delivery Minutes": delivery_to_minutes(delivery),
                 "Matched Items": matched_items_for_platform(matched_items, platform),
             }
         )
@@ -100,6 +120,17 @@ def compare_product_list(product_requests):
         is_complete = row["Items Found"] == len(product_requests)
         row["Best"] = "Best" if complete_platforms and row["Total Price"] == best_total and is_complete else ""
         row["Savings"] = highest_total - row["Total Price"] if is_complete else 0
+        row["Recommendation Score"] = row["Total Price"] + row["Delivery Minutes"]
+
+    recommended_platform = None
+    if complete_platforms:
+        recommended_platform = min(
+            complete_platforms,
+            key=lambda row: (row["Recommendation Score"], row["Total Price"])
+        )["Platform"]
+
+    for row in platform_totals:
+        row["Recommended"] = "Recommended" if row["Platform"] == recommended_platform else ""
 
     platform_totals.sort(
         key=lambda row: (row["Items Found"] != len(product_requests), row["Total Price"])
